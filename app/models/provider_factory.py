@@ -7,6 +7,63 @@ from langchain_ollama import ChatOllama
 
 load_dotenv()
 
+_FALSE_VALUES = {"0", "false", "no", "off"}
+_TRUE_VALUES = {"1", "true", "yes", "on"}
+
+
+def is_local_ollama_enabled() -> bool:
+    """Return True when local Ollama should be used in the current environment."""
+    explicit = os.getenv("USE_LOCAL_OLLAMA")
+    if explicit is not None:
+        normalized = explicit.strip().lower()
+        if normalized in _FALSE_VALUES:
+            return False
+        if normalized in _TRUE_VALUES:
+            return True
+
+    if os.getenv("RENDER", "").strip().lower() in _TRUE_VALUES:
+        return False
+
+    return True
+
+
+def extract_text_content(content) -> str:
+    """
+    Extract user-facing plain text from LangChain message/chunk content.
+
+    Handles both plain string responses and Gemini 3+ structured content
+    block lists while filtering out internal thinking blocks.
+    """
+    if content is None:
+        return ""
+
+    if isinstance(content, str):
+        return content
+
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                block_type = item.get("type")
+                if block_type == "thinking":
+                    continue
+                if block_type in (None, "text"):
+                    text = item.get("text")
+                    if isinstance(text, str) and text:
+                        parts.append(text)
+        return "".join(parts)
+
+    if isinstance(content, dict):
+        if content.get("type") == "thinking":
+            return ""
+        if content.get("type") in (None, "text") and isinstance(content.get("text"), str):
+            return content["text"]
+        return ""
+
+    return str(content)
+
 
 def get_gemini_model():
     """Create a Gemini cloud model."""

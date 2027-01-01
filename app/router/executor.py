@@ -4,8 +4,10 @@ import time
 
 from app.router.model_router import select_model
 from app.models.provider_factory import (
+    extract_text_content,
     get_gemini_model,
     get_ollama_model,
+    is_local_ollama_enabled,
 )
 
 MODEL_FACTORIES = {
@@ -20,18 +22,22 @@ def is_cloud_environment():
 
 def get_allowed_fallback(selected_model, decision):
     allow_cloud = decision.get("allow_cloud", True)
-    prefer_local = decision.get("prefer_local", True)
+    prefer_local = decision.get("prefer_local")
+    if prefer_local is None:
+        prefer_local = is_local_ollama_enabled()
 
     fallback_model = "qwen" if selected_model == "gemini" else "gemini"
-
-    if fallback_model == "qwen" and is_cloud_environment():
-        raise RuntimeError("Local Ollama fallback is unavailable in cloud deployment.")
 
     if fallback_model == "gemini" and not allow_cloud:
         raise RuntimeError("Fallback blocked: cloud models are disabled.")
 
-    if fallback_model == "qwen" and not prefer_local:
-        raise RuntimeError("Fallback blocked: local models are excluded.")
+    if fallback_model == "qwen":
+        if not prefer_local:
+            raise RuntimeError("Fallback blocked: local models are excluded.")
+        if not is_local_ollama_enabled() or is_cloud_environment():
+            raise RuntimeError(
+                "Fallback blocked: local Ollama is unavailable in cloud deployment."
+            )
 
     return fallback_model
 
@@ -50,6 +56,7 @@ def execute_query(query: str, decision=None):
     try:
         model = MODEL_FACTORIES[selected_model]()
         response = model.invoke(query)
+        response_text = extract_text_content(getattr(response, "content", response))
 
         print(f"[Timing] Total executor: {time.perf_counter() - total_start:.2f}s")
 
@@ -57,7 +64,7 @@ def execute_query(query: str, decision=None):
             "task": decision["task"],
             "selected_model": selected_model,
             "actual_model": selected_model,
-            "response": response.content,
+            "response": response_text,
             "fallback_used": False,
             "reason": decision["reason"],
         }
@@ -73,12 +80,13 @@ def execute_query(query: str, decision=None):
     try:
         model = MODEL_FACTORIES[fallback_model]()
         response = model.invoke(query)
+        response_text = extract_text_content(getattr(response, "content", response))
 
         return {
             "task": decision["task"],
             "selected_model": selected_model,
             "actual_model": fallback_model,
-            "response": response.content,
+            "response": response_text,
             "fallback_used": True,
             "reason": decision["reason"],
         }
@@ -104,14 +112,14 @@ def stream_query(query: str, decision=None):
         model = MODEL_FACTORIES[selected_model]()
 
         for chunk in model.stream(query):
-            content = getattr(chunk, "content", "")
+            content = extract_text_content(getattr(chunk, "content", ""))
 
-            if isinstance(content, str) and content:
+            if content:
                 emitted_tokens = True
                 yield content
 
         if not emitted_tokens:
-            raise RuntimeError(f"{selected_model} returned an empty response.")
+            raise RuntimeError(f"{selected_model} returned an empty stream.")
 
         return
 
@@ -121,7 +129,8 @@ def stream_query(query: str, decision=None):
 
         if emitted_tokens:
             raise RuntimeError(
-                f"{selected_model} failed after streaming began."
+                f"{selected_model} failed after streaming began. "
+                "Fallback was not attempted."
             ) from error
 
     fallback_model = get_allowed_fallback(selected_model, decision)
@@ -129,8 +138,13 @@ def stream_query(query: str, decision=None):
 
     model = MODEL_FACTORIES[fallback_model]()
 
+    fallback_emitted = False
     for chunk in model.stream(query):
-        content = getattr(chunk, "content", "")
+        content = extract_text_content(getattr(chunk, "content", ""))
 
-        if isinstance(content, str) and content:
+        if content:
+            fallback_emitted = True
             yield content
+
+    if not fallback_emitted:
+        raise RuntimeError(f"{fallback_model} returned an empty stream.")

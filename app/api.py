@@ -19,6 +19,7 @@ from app.agents.tool_agent import tool_agent
 from app.router.task_classifier import classify_task
 from app.router.model_router import select_model
 from app.router.executor import stream_query
+from app.models.provider_factory import is_local_ollama_enabled
 
 from app.rag.pipeline import ingest_document
 
@@ -371,22 +372,30 @@ def chat_stream(request: ChatRequest):
     # ---------------- ROUTING ----------------
 
     decision = None
+    local_enabled = is_local_ollama_enabled()
 
     if request.document_mode:
         task = "document"
         agent_name = "document_agent"
-        selected_model = "qwen"
+        selected_model = "qwen" if local_enabled else "gemini"
+        decision = {
+            "task": task,
+            "selected_model": selected_model,
+            "prefer_local": local_enabled,
+            "allow_cloud": True,
+        }
 
     else:
         task = classify_task(request.query)
 
         if task == "research":
             agent_name = "research_agent"
-            selected_model = "qwen"
+            decision = select_model(request.query)
+            selected_model = decision["selected_model"]
 
         elif task == "tool":
             agent_name = "tool_agent"
-            selected_model = "qwen"
+            selected_model = "qwen" if local_enabled else "gemini"
 
         else:
             decision = select_model(request.query)
@@ -427,6 +436,7 @@ def chat_stream(request: ChatRequest):
                 for token in stream_document_agent(
                     request.query,
                     request.document_id,
+                    decision=decision,
                 ):
                     yield (
                         "event: token\n" f"data: {json.dumps({'content': token})}\n\n"
@@ -449,6 +459,7 @@ def chat_stream(request: ChatRequest):
                 for token in stream_research_agent(
                     request.query,
                     search_results,
+                    decision=decision,
                 ):
                     yield (
                         "event: token\n" f"data: {json.dumps({'content': token})}\n\n"
@@ -481,7 +492,7 @@ def chat_stream(request: ChatRequest):
 
             # CODING AGENT
             elif task == "coding":
-                for token in stream_coding_agent(request.query):
+                for token in stream_coding_agent(request.query, decision=decision):
                     yield (
                         "event: token\n" f"data: {json.dumps({'content': token})}\n\n"
                     )

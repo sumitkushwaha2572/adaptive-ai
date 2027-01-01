@@ -1,5 +1,31 @@
-from app.models.provider_factory import get_ollama_model, get_gemini_model
+from app.models.provider_factory import (
+    extract_text_content,
+    get_gemini_model,
+    get_ollama_model,
+    is_local_ollama_enabled,
+)
 from app.rag.pipeline import query_document
+
+
+def _get_document_providers(decision: dict | None = None):
+    """Return ordered (model_name, factory) pairs respecting cloud/local policy."""
+    local_enabled = is_local_ollama_enabled()
+    allow_cloud = True if decision is None else decision.get("allow_cloud", True)
+    prefer_local = local_enabled if decision is None else decision.get("prefer_local", local_enabled)
+
+    providers = []
+    if local_enabled and prefer_local:
+        providers.append(("qwen", lambda: get_ollama_model()))
+    if allow_cloud:
+        providers.append(("gemini", lambda: get_gemini_model()))
+
+    if decision and decision.get("selected_model") == "gemini" and len(providers) == 2:
+        providers.reverse()
+
+    if not providers:
+        raise RuntimeError("No eligible model available for document agent.")
+
+    return providers
 
 
 def build_document_prompt(query: str, context: str) -> str:
@@ -22,7 +48,7 @@ USER QUESTION:
 """
 
 
-def document_agent(query: str, document_id: str):
+def document_agent(query: str, document_id: str, decision: dict | None = None):
     print("\n[Document Agent] Processing document question...")
 
     if not document_id:
@@ -42,27 +68,30 @@ def document_agent(query: str, document_id: str):
         }
 
     prompt = build_document_prompt(query, context)
+    providers = _get_document_providers(decision)
+    last_error = None
 
-    try:
-        model = get_ollama_model()
-        response = model.invoke(prompt)
-        provider = "ollama"
+    for model_name, model_factory in providers:
+        try:
+            model = model_factory()
+            response = model.invoke(prompt)
+            provider = "ollama" if model_name == "qwen" else "google"
+            response_text = extract_text_content(getattr(response, "content", response))
 
-    except Exception as error:
-        print(f"[Document Agent] Ollama failed: " f"{type(error).__name__}")
-        model = get_gemini_model()
-        response = model.invoke(prompt)
-        provider = "google"
+            return {
+                "agent": "document_agent",
+                "provider": provider,
+                "actual_model": model_name,
+                "response": response_text,
+            }
+        except Exception as error:
+            last_error = error
+            print(f"[Document Agent] {model_name} failed: {type(error).__name__}")
 
-    return {
-        "agent": "document_agent",
-        "provider": provider,
-        "actual_model": "qwen" if provider == "ollama" else "gemini",
-        "response": response.content,
-    }
+    raise RuntimeError("All permitted document models failed.") from last_error
 
 
-def stream_document_agent(query: str, document_id: str):
+def stream_document_agent(query: str, document_id: str, decision: dict | None = None):
     """
     Retrieve relevant PDF context and stream the generated answer.
     """
@@ -81,11 +110,9 @@ def stream_document_agent(query: str, document_id: str):
             return
 
         prompt = build_document_prompt(query, context)
+        providers = _get_document_providers(decision)
 
-        # Primary model: Local Qwen
-        providers = [("qwen", get_ollama_model), ("gemini", get_gemini_model)]
-
-        for model_name, model_factory in providers:
+        for index, (model_name, model_factory) in enumerate(providers):
             print(f"[Document Agent] Streaming with {model_name}...")
 
             token_generated = False
@@ -94,11 +121,14 @@ def stream_document_agent(query: str, document_id: str):
                 model = model_factory()
 
                 for chunk in model.stream(prompt):
-                    content = getattr(chunk, "content", "")
+                    content = extract_text_content(getattr(chunk, "content", ""))
 
-                    if isinstance(content, str) and content:
+                    if content:
                         token_generated = True
                         yield content
+
+                if not token_generated:
+                    raise RuntimeError(f"{model_name} returned an empty stream.")
 
                 return
 
@@ -111,10 +141,10 @@ def stream_document_agent(query: str, document_id: str):
                 if token_generated:
                     raise
 
-                if model_name == "gemini":
+                if index == len(providers) - 1:
                     raise
 
-                print("[Document Agent] Trying Gemini fallback...")
+                print(f"[Document Agent] Trying {providers[index + 1][0]} fallback...")
 
     except Exception as error:
         print(f"[Document Agent] Streaming error: " f"{type(error).__name__}")

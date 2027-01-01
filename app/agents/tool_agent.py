@@ -1,7 +1,45 @@
 import json
+import re
 
 from app.mcp.client import get_tools, execute_mcp_tool
-from app.models.provider_factory import get_ollama_model
+from app.models.provider_factory import (
+    extract_text_content,
+    get_gemini_model,
+    get_ollama_model,
+    is_local_ollama_enabled,
+)
+
+
+def _get_tool_providers():
+    """Return ordered model factories for tool routing and explanation."""
+    if is_local_ollama_enabled():
+        return [("qwen", lambda: get_ollama_model()), ("gemini", lambda: get_gemini_model())]
+    return [("gemini", lambda: get_gemini_model())]
+
+
+def _invoke_tool_model(prompt: str):
+    """Invoke the first available tool model and return (model, text_response)."""
+    last_error = None
+    for model_name, model_factory in _get_tool_providers():
+        try:
+            model = model_factory()
+            response = model.invoke(prompt)
+            text = extract_text_content(getattr(response, "content", response))
+            return model, text
+        except Exception as error:
+            last_error = error
+            print(f"[Tool Agent] {model_name} failed: {type(error).__name__}")
+
+    raise RuntimeError("All permitted tool models failed.") from last_error
+
+
+def _parse_tool_decision(raw_text: str) -> dict:
+    """Parse tool-selection JSON, stripping optional markdown code fences."""
+    cleaned = raw_text.strip()
+    fence_match = re.match(r"^```(?:json)?\s*(.*?)\s*```$", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    if fence_match:
+        cleaned = fence_match.group(1).strip()
+    return json.loads(cleaned)
 
 
 def tool_agent(query: str):
@@ -48,17 +86,16 @@ If no tool is required, return:
 Never invent tool names or arguments.
 """
 
-    model = get_ollama_model()
-    response = model.invoke(prompt)
+    model, raw_decision = _invoke_tool_model(prompt)
 
     try:
-        decision = json.loads(response.content)
+        decision = _parse_tool_decision(raw_decision)
 
     except (json.JSONDecodeError, TypeError):
         return {
             "agent": "tool_agent",
             "tool": None,
-            "response": response.content,
+            "response": raw_decision,
             "tool_result": None,
         }
 
@@ -113,10 +150,11 @@ Do not invent additional tool results.
 """
 
     final_response = model.invoke(final_prompt)
+    final_text = extract_text_content(getattr(final_response, "content", final_response))
 
     return {
         "agent": "tool_agent",
         "tool": tool_name,
         "tool_result": tool_result,
-        "response": final_response.content,
+        "response": final_text,
     }

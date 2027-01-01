@@ -71,3 +71,25 @@ def test_research_agent_when_search_fails(monkeypatch):
     assert result["response"]
     assert result["sources"] == []
     assert result["provider"] is None
+
+
+def test_stream_research_agent_cloud_gemini_blocks(monkeypatch):
+    mock_sources = [
+        {
+            "title": "AI Update",
+            "body": "Latest AI update.",
+            "url": "https://example.com/ai",
+        }
+    ]
+
+    class MockGemini:
+        def stream(self, prompt):
+            yield SimpleNamespace(content=[{"type": "thinking", "thinking": "analyze"}])
+            yield SimpleNamespace(content=[{"type": "text", "text": "Cloud research summary."}])
+
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.delenv("USE_LOCAL_OLLAMA", raising=False)
+    monkeypatch.setattr(research_module, "get_gemini_model", lambda: MockGemini())
+
+    tokens = list(research_module.stream_research_agent("Research AI", search_results=mock_sources))
+    assert tokens == ["Cloud research summary."]

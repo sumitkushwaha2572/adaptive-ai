@@ -1,5 +1,6 @@
 from app.router.task_classifier import classify_task
 from app.models.registry import get_model_info, get_models_for_task
+from app.models.provider_factory import is_local_ollama_enabled
 from app.router.performance_router import get_performance_recommendation
 
 MODEL_PREFERENCES = {
@@ -13,10 +14,13 @@ MODEL_PREFERENCES = {
 
 def select_model(
     query: str,
-    prefer_local: bool = True,
+    prefer_local: bool | None = None,
     allow_cloud: bool = True,
     use_benchmark: bool = True,
 ):
+    if prefer_local is None:
+        prefer_local = is_local_ollama_enabled()
+
     task = classify_task(query)
 
     capable_models = get_models_for_task(task)

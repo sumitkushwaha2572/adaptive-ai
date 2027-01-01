@@ -1,79 +1,96 @@
 
 import time
-from app.models.provider_factory import get_ollama_model, get_gemini_model
+from app.models.provider_factory import (
+    extract_text_content,
+    get_gemini_model,
+    get_ollama_model,
+    is_local_ollama_enabled,
+)
 
 
-def coding_agent(query: str):
+def _get_coding_providers(decision: dict | None = None):
+    """Return ordered (model_name, factory) pairs respecting cloud/local policy."""
+    local_enabled = is_local_ollama_enabled()
+    allow_cloud = True if decision is None else decision.get("allow_cloud", True)
+    prefer_local = local_enabled if decision is None else decision.get("prefer_local", local_enabled)
+
+    providers = []
+    if local_enabled and prefer_local:
+        providers.append(("qwen", lambda: get_ollama_model()))
+    if allow_cloud:
+        providers.append(("gemini", lambda: get_gemini_model()))
+
+    if decision and decision.get("selected_model") == "gemini" and len(providers) == 2:
+        providers.reverse()
+
+    if not providers:
+        raise RuntimeError("No eligible model available for coding agent.")
+
+    return providers
+
+
+def coding_agent(query: str, decision: dict | None = None):
     print("\n[Coding Agent] Processing request...")
 
     start = time.perf_counter()
-
-    try:
-        model = get_ollama_model()
-        model_load_time = time.perf_counter()
-
-        response = model.invoke(query)
-        inference_end = time.perf_counter()
-
-        provider = "ollama"
-
-    except Exception as error:
-        print(f"[Coding Agent] Ollama failed: {type(error).__name__}")
-
-        model = get_gemini_model()
-        model_load_time = time.perf_counter()
-
-        response = model.invoke(query)
-        inference_end = time.perf_counter()
-
-        provider = "google"
-
-    print(f"[Timing] Model initialization: {model_load_time - start:.2f}s")
-    print(f"[Timing] Model inference: {inference_end - model_load_time:.2f}s")
-    print(f"[Timing] Total coding agent: {inference_end - start:.2f}s")
-
-    return {
-        "agent": "coding_agent",
-        "provider": provider,
-        "actual_model": "qwen" if provider == "ollama" else "gemini",
-        "response": response.content
-    }
-
-def stream_coding_agent(query: str):
-    """
-    Stream Coding Agent responses token by token.
-    Uses Qwen first and Gemini as fallback.
-    """
-
-    from app.models.provider_factory import (
-        get_ollama_model,
-        get_gemini_model
-    )
-
-    providers = [
-        ("qwen", get_ollama_model),
-        ("gemini", get_gemini_model)
-    ]
+    providers = _get_coding_providers(decision)
+    last_error = None
 
     for model_name, model_factory in providers:
+        try:
+            model = model_factory()
+            model_load_time = time.perf_counter()
 
+            response = model.invoke(query)
+            inference_end = time.perf_counter()
+
+            provider = "ollama" if model_name == "qwen" else "google"
+            response_text = extract_text_content(getattr(response, "content", response))
+
+            print(f"[Timing] Model initialization: {model_load_time - start:.2f}s")
+            print(f"[Timing] Model inference: {inference_end - model_load_time:.2f}s")
+            print(f"[Timing] Total coding agent: {inference_end - start:.2f}s")
+
+            return {
+                "agent": "coding_agent",
+                "provider": provider,
+                "actual_model": model_name,
+                "response": response_text,
+            }
+        except Exception as error:
+            last_error = error
+            print(f"[Coding Agent] {model_name} failed: {type(error).__name__}")
+
+    raise RuntimeError("All permitted coding models failed.") from last_error
+
+
+def stream_coding_agent(query: str, decision: dict | None = None):
+    """
+    Stream Coding Agent responses token by token.
+    Uses Qwen first locally when available, and Gemini in cloud or as fallback.
+    """
+    providers = _get_coding_providers(decision)
+
+    for index, (model_name, model_factory) in enumerate(providers):
         print(f"[Coding Agent] Streaming with {model_name}")
+        token_generated = False
 
         try:
             model = model_factory()
-            token_generated = False
 
             for chunk in model.stream(query):
-                content = getattr(chunk, "content", "")
+                content = extract_text_content(getattr(chunk, "content", ""))
 
-                if isinstance(content, str) and content:
+                if content:
                     token_generated = True
                     yield content
+
+            if not token_generated:
+                raise RuntimeError(f"{model_name} returned an empty stream.")
 
             return
 
         except Exception as error:
-
             print(
                 f"[Coding Agent] {model_name} streaming failed: "
                 f"{type(error).__name__}: {error}"
@@ -84,8 +101,8 @@ def stream_coding_agent(query: str):
             if token_generated:
                 raise
 
-            if model_name == "gemini":
+            if index == len(providers) - 1:
                 raise
 
-            print("[Coding Agent] Trying Gemini fallback...")
+            print(f"[Coding Agent] Trying {providers[index + 1][0]} fallback...")
 

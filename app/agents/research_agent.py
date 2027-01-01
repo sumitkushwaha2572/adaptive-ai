@@ -1,6 +1,11 @@
 from ddgs import DDGS
 
-from app.models.provider_factory import get_ollama_model, get_gemini_model
+from app.models.provider_factory import (
+    extract_text_content,
+    get_gemini_model,
+    get_ollama_model,
+    is_local_ollama_enabled,
+)
 from app.router.executor import get_allowed_fallback
 
 # ---------------- WEB SEARCH ----------------
@@ -127,8 +132,8 @@ WEB SEARCH RESULTS:
 # ---------------- MODEL HELPERS ----------------
 
 MODEL_FACTORIES = {
-    "qwen": get_ollama_model,
-    "gemini": get_gemini_model,
+    "qwen": lambda: get_ollama_model(),
+    "gemini": lambda: get_gemini_model(),
 }
 
 
@@ -136,11 +141,7 @@ def _get_response_content(response):
     """Normalize model responses into text."""
 
     content = getattr(response, "content", response)
-
-    if isinstance(content, str):
-        return content
-
-    return str(content)
+    return extract_text_content(content)
 
 
 def _get_model_order(selected_model: str, decision: dict):
@@ -152,6 +153,14 @@ def _get_model_order(selected_model: str, decision: dict):
 
     if selected_model not in MODEL_FACTORIES:
         raise ValueError(f"Unsupported research model: {selected_model}")
+
+    local_enabled = is_local_ollama_enabled()
+    allow_cloud = decision.get("allow_cloud", True)
+
+    if selected_model == "qwen" and not local_enabled:
+        if not allow_cloud:
+            raise RuntimeError("No eligible model available in cloud deployment.")
+        return ["gemini"]
 
     model_order = [selected_model]
 
@@ -215,9 +224,10 @@ def research_agent(query: str, decision: dict = None):
     print("\n[Research Agent] Starting live research...")
 
     if decision is None:
+        local_enabled = is_local_ollama_enabled()
         decision = {
-            "selected_model": "qwen",
-            "prefer_local": True,
+            "selected_model": "qwen" if local_enabled else "gemini",
+            "prefer_local": local_enabled,
             "allow_cloud": True,
         }
 
@@ -285,9 +295,10 @@ def stream_research_agent(
     print("\n[Research Agent] Starting streaming research...")
 
     if decision is None:
+        local_enabled = is_local_ollama_enabled()
         decision = {
-            "selected_model": "qwen",
-            "prefer_local": True,
+            "selected_model": "qwen" if local_enabled else "gemini",
+            "prefer_local": local_enabled,
             "allow_cloud": True,
         }
 
@@ -313,11 +324,14 @@ def stream_research_agent(
 
             for chunk in model.stream(prompt):
 
-                content = getattr(chunk, "content", "")
+                content = extract_text_content(getattr(chunk, "content", ""))
 
-                if isinstance(content, str) and content:
+                if content:
                     token_generated = True
                     yield content
+
+            if not token_generated:
+                raise RuntimeError(f"{model_name} returned an empty stream.")
 
             return
 
