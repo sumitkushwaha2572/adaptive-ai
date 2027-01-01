@@ -3,10 +3,11 @@ from ddgs import DDGS
 from app.models.provider_factory import (
     extract_text_content,
     get_gemini_model,
+    get_groq_model,
     get_ollama_model,
     is_local_ollama_enabled,
 )
-from app.router.executor import get_allowed_fallback
+from app.router.executor import get_allowed_fallbacks
 
 # ---------------- WEB SEARCH ----------------
 
@@ -133,6 +134,7 @@ WEB SEARCH RESULTS:
 
 MODEL_FACTORIES = {
     "qwen": lambda: get_ollama_model(),
+    "groq": lambda: get_groq_model(),
     "gemini": lambda: get_gemini_model(),
 }
 
@@ -146,7 +148,7 @@ def _get_response_content(response):
 
 def _get_model_order(selected_model: str, decision: dict):
     """
-    Return the selected model and an allowed fallback model.
+    Return the selected model and allowed fallback models in priority order.
 
     Fallback eligibility is controlled by executor policy.
     """
@@ -160,18 +162,14 @@ def _get_model_order(selected_model: str, decision: dict):
     if selected_model == "qwen" and not local_enabled:
         if not allow_cloud:
             raise RuntimeError("No eligible model available in cloud deployment.")
-        return ["gemini"]
+        return ["groq", "gemini"]
 
     model_order = [selected_model]
 
     try:
-        fallback_model = get_allowed_fallback(
-            selected_model,
-            decision,
-        )
-
-        if fallback_model in MODEL_FACTORIES:
-            model_order.append(fallback_model)
+        for fallback_model in get_allowed_fallbacks(selected_model, decision):
+            if fallback_model in MODEL_FACTORIES and fallback_model not in model_order:
+                model_order.append(fallback_model)
 
     except RuntimeError as error:
         print(f"[Research Agent] Fallback unavailable: {error}")
@@ -195,7 +193,7 @@ def _invoke_research_model(prompt: str, decision: dict):
             model = MODEL_FACTORIES[model_name]()
             response = model.invoke(prompt)
 
-            provider = "ollama" if model_name == "qwen" else "google"
+            provider = "ollama" if model_name == "qwen" else ("groq" if model_name == "groq" else "google")
 
             return {
                 "provider": provider,
@@ -226,7 +224,7 @@ def research_agent(query: str, decision: dict = None):
     if decision is None:
         local_enabled = is_local_ollama_enabled()
         decision = {
-            "selected_model": "qwen" if local_enabled else "gemini",
+            "selected_model": "qwen" if local_enabled else "groq",
             "prefer_local": local_enabled,
             "allow_cloud": True,
         }
@@ -297,7 +295,7 @@ def stream_research_agent(
     if decision is None:
         local_enabled = is_local_ollama_enabled()
         decision = {
-            "selected_model": "qwen" if local_enabled else "gemini",
+            "selected_model": "qwen" if local_enabled else "groq",
             "prefer_local": local_enabled,
             "allow_cloud": True,
         }

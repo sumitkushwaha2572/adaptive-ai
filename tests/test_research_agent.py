@@ -82,6 +82,10 @@ def test_stream_research_agent_cloud_gemini_blocks(monkeypatch):
         }
     ]
 
+    class FailingGroq:
+        def stream(self, prompt):
+            raise ConnectionError("Groq unavailable")
+
     class MockGemini:
         def stream(self, prompt):
             yield SimpleNamespace(content=[{"type": "thinking", "thinking": "analyze"}])
@@ -89,6 +93,7 @@ def test_stream_research_agent_cloud_gemini_blocks(monkeypatch):
 
     monkeypatch.setenv("RENDER", "true")
     monkeypatch.delenv("USE_LOCAL_OLLAMA", raising=False)
+    monkeypatch.setattr(research_module, "get_groq_model", lambda: FailingGroq())
     monkeypatch.setattr(research_module, "get_gemini_model", lambda: MockGemini())
 
     tokens = list(research_module.stream_research_agent("Research AI", search_results=mock_sources))

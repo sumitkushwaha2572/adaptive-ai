@@ -5,6 +5,7 @@ from app.mcp.client import get_tools, execute_mcp_tool
 from app.models.provider_factory import (
     extract_text_content,
     get_gemini_model,
+    get_groq_model,
     get_ollama_model,
     is_local_ollama_enabled,
 )
@@ -13,8 +14,15 @@ from app.models.provider_factory import (
 def _get_tool_providers():
     """Return ordered model factories for tool routing and explanation."""
     if is_local_ollama_enabled():
-        return [("qwen", lambda: get_ollama_model()), ("gemini", lambda: get_gemini_model())]
-    return [("gemini", lambda: get_gemini_model())]
+        return [
+            ("qwen", lambda: get_ollama_model()),
+            ("groq", lambda: get_groq_model()),
+            ("gemini", lambda: get_gemini_model()),
+        ]
+    return [
+        ("groq", lambda: get_groq_model()),
+        ("gemini", lambda: get_gemini_model()),
+    ]
 
 
 def _invoke_tool_model(prompt: str):

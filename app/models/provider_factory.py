@@ -3,6 +3,7 @@ import os
 
 from dotenv import load_dotenv
 from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_groq import ChatGroq
 from langchain_ollama import ChatOllama
 
 load_dotenv()
@@ -63,6 +64,22 @@ def extract_text_content(content) -> str:
         return ""
 
     return str(content)
+
+
+def get_groq_model():
+    """Create a Groq cloud model."""
+    api_key = os.getenv("GROQ_API_KEY")
+
+    if not api_key:
+        raise ValueError("GROQ_API_KEY is missing")
+
+    return ChatGroq(
+        model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
+        api_key=api_key,
+        temperature=0,
+        timeout=60,
+        max_retries=1,
+    )
 
 
 def get_gemini_model():

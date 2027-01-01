@@ -6,11 +6,13 @@ from app.router.model_router import select_model
 from app.models.provider_factory import (
     extract_text_content,
     get_gemini_model,
+    get_groq_model,
     get_ollama_model,
     is_local_ollama_enabled,
 )
 
 MODEL_FACTORIES = {
+    "groq": get_groq_model,
     "gemini": get_gemini_model,
     "qwen": get_ollama_model,
 }
@@ -20,26 +22,47 @@ def is_cloud_environment():
     return bool(os.getenv("RENDER")) or os.getenv("DEPLOYMENT_ENV") == "cloud"
 
 
-def get_allowed_fallback(selected_model, decision):
+def get_allowed_fallbacks(selected_model, decision):
+    """
+    Return ordered fallback models permitted by routing policy and environment.
+    """
     allow_cloud = decision.get("allow_cloud", True)
     prefer_local = decision.get("prefer_local")
     if prefer_local is None:
         prefer_local = is_local_ollama_enabled()
 
-    fallback_model = "qwen" if selected_model == "gemini" else "gemini"
+    local_available = prefer_local and is_local_ollama_enabled() and not is_cloud_environment()
 
-    if fallback_model == "gemini" and not allow_cloud:
-        raise RuntimeError("Fallback blocked: cloud models are disabled.")
+    fallbacks = []
+    if selected_model == "groq":
+        if allow_cloud:
+            fallbacks.append("gemini")
+        if local_available:
+            fallbacks.append("qwen")
+    elif selected_model == "gemini":
+        if local_available:
+            fallbacks.append("qwen")
+    elif selected_model == "qwen":
+        if allow_cloud:
+            fallbacks.extend(["groq", "gemini"])
 
-    if fallback_model == "qwen":
+    if not fallbacks:
+        if selected_model == "qwen" and not allow_cloud:
+            raise RuntimeError("Fallback blocked: cloud models are disabled.")
         if not prefer_local:
             raise RuntimeError("Fallback blocked: local models are excluded.")
         if not is_local_ollama_enabled() or is_cloud_environment():
             raise RuntimeError(
                 "Fallback blocked: local Ollama is unavailable in cloud deployment."
             )
+        raise RuntimeError("No fallback models are permitted by routing policy.")
 
-    return fallback_model
+    return fallbacks
+
+
+def get_allowed_fallback(selected_model, decision):
+    """Return the first allowed fallback model."""
+    return get_allowed_fallbacks(selected_model, decision)[0]
 
 
 def execute_query(query: str, decision=None):
@@ -74,28 +97,40 @@ def execute_query(query: str, decision=None):
         primary_error_name = type(error).__name__
         print(f"[Adaptive AI] {selected_model} failed: {primary_error_name}")
 
-    fallback_model = get_allowed_fallback(selected_model, decision)
-    print(f"[Adaptive AI] Trying fallback: {fallback_model}")
+    fallback_models = get_allowed_fallbacks(selected_model, decision)
+    fallback_errors = []
 
-    try:
-        model = MODEL_FACTORIES[fallback_model]()
-        response = model.invoke(query)
-        response_text = extract_text_content(getattr(response, "content", response))
+    for fallback_model in fallback_models:
+        print(f"[Adaptive AI] Trying fallback: {fallback_model}")
 
-        return {
-            "task": decision["task"],
-            "selected_model": selected_model,
-            "actual_model": fallback_model,
-            "response": response_text,
-            "fallback_used": True,
-            "reason": decision["reason"],
-        }
+        try:
+            model = MODEL_FACTORIES[fallback_model]()
+            response = model.invoke(query)
+            response_text = extract_text_content(getattr(response, "content", response))
 
-    except Exception as fallback_error:
+            return {
+                "task": decision["task"],
+                "selected_model": selected_model,
+                "actual_model": fallback_model,
+                "response": response_text,
+                "fallback_used": True,
+                "reason": decision["reason"],
+            }
+
+        except Exception as fallback_error:
+            fallback_errors.append(f"{fallback_model}={type(fallback_error).__name__}")
+            last_error = fallback_error
+
+    if len(fallback_models) == 1:
         raise RuntimeError(
             f"Both models failed. Primary: {primary_error_name}; "
-            f"Fallback: {type(fallback_error).__name__}"
-        ) from fallback_error
+            f"Fallback: {fallback_errors[0]}"
+        ) from last_error
+
+    raise RuntimeError(
+        f"All models failed. Primary: {primary_error_name}; "
+        f"Fallbacks: {', '.join(fallback_errors)}"
+    ) from last_error
 
 
 def stream_query(query: str, decision=None):
@@ -133,18 +168,38 @@ def stream_query(query: str, decision=None):
                 "Fallback was not attempted."
             ) from error
 
-    fallback_model = get_allowed_fallback(selected_model, decision)
-    print(f"[Adaptive AI] Streaming fallback: {fallback_model}")
+    fallback_models = get_allowed_fallbacks(selected_model, decision)
+    last_error = primary_error
 
-    model = MODEL_FACTORIES[fallback_model]()
+    for fallback_model in fallback_models:
+        print(f"[Adaptive AI] Streaming fallback: {fallback_model}")
+        fallback_emitted = False
 
-    fallback_emitted = False
-    for chunk in model.stream(query):
-        content = extract_text_content(getattr(chunk, "content", ""))
+        try:
+            model = MODEL_FACTORIES[fallback_model]()
 
-        if content:
-            fallback_emitted = True
-            yield content
+            for chunk in model.stream(query):
+                content = extract_text_content(getattr(chunk, "content", ""))
 
-    if not fallback_emitted:
-        raise RuntimeError(f"{fallback_model} returned an empty stream.")
+                if content:
+                    fallback_emitted = True
+                    yield content
+
+            if not fallback_emitted:
+                raise RuntimeError(f"{fallback_model} returned an empty stream.")
+
+            return
+
+        except Exception as fallback_error:
+            last_error = fallback_error
+            print(f"[Adaptive AI] Fallback {fallback_model} failed: {type(fallback_error).__name__}")
+
+            if fallback_emitted:
+                raise RuntimeError(
+                    f"{fallback_model} failed after streaming began. "
+                    "Fallback was not attempted."
+                ) from fallback_error
+
+    raise RuntimeError(
+        f"All permitted streaming providers failed ({selected_model}, {', '.join(fallback_models)})."
+    ) from last_error

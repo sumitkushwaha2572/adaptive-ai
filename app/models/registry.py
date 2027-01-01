@@ -1,4 +1,19 @@
 MODEL_REGISTRY = {
+    "groq": {
+        "provider": "groq",
+        "model_name": "openai/gpt-oss-120b",
+        "deployment": "cloud",
+        "modalities": ["text"],
+        "strengths": [
+            "coding",
+            "reasoning",
+            "general_qa",
+            "summarization",
+            "research",
+        ],
+        "cost_tier": "paid_api",
+        "local": False,
+    },
     "gemini": {
         "provider": "google",
         "model_name": "gemini-3.8-flash",

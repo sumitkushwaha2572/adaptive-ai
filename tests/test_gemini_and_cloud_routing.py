@@ -44,7 +44,7 @@ def test_select_model_excludes_local_ollama_in_cloud(monkeypatch):
     monkeypatch.delenv("USE_LOCAL_OLLAMA", raising=False)
 
     decision = select_model("Write Python code for binary search", use_benchmark=False)
-    assert decision["selected_model"] == "gemini"
+    assert decision["selected_model"] == "groq"
     assert decision["prefer_local"] is False
     assert "qwen" not in decision["capable_models"]
 
@@ -128,32 +128,27 @@ def test_all_five_workflows_route_to_gemini_in_cloud_without_ollama(monkeypatch)
     monkeypatch.setattr(research_module, "get_ollama_model", forbid_ollama)
     monkeypatch.setattr(tool_module, "get_ollama_model", forbid_ollama)
 
-    class FakeGemini:
+    class FakeGroq:
         def __init__(self):
             self.calls = 0
 
         def stream(self, prompt):
-            yield SimpleNamespace(content=[{"type": "text", "text": "Cloud OK"}])
+            yield SimpleNamespace(content="Cloud OK")
 
         def invoke(self, prompt):
             self.calls += 1
             if "Available tools:" in prompt:
                 return SimpleNamespace(
-                    content=[
-                        {
-                            "type": "text",
-                            "text": '{"tool": "calculator", "arguments": {"expression": "2 + 2"}}',
-                        }
-                    ]
+                    content='{"tool": "calculator", "arguments": {"expression": "2 + 2"}}'
                 )
-            return SimpleNamespace(content=[{"type": "text", "text": "2 + 2 = 4"}])
+            return SimpleNamespace(content="2 + 2 = 4")
 
-    fake_gemini = FakeGemini()
-    monkeypatch.setitem(executor.MODEL_FACTORIES, "gemini", lambda: fake_gemini)
-    monkeypatch.setattr(coding_module, "get_gemini_model", lambda: fake_gemini)
-    monkeypatch.setattr(doc_module, "get_gemini_model", lambda: fake_gemini)
-    monkeypatch.setattr(research_module, "get_gemini_model", lambda: fake_gemini)
-    monkeypatch.setattr(tool_module, "get_gemini_model", lambda: fake_gemini)
+    fake_groq = FakeGroq()
+    monkeypatch.setitem(executor.MODEL_FACTORIES, "groq", lambda: fake_groq)
+    monkeypatch.setattr(coding_module, "get_groq_model", lambda: fake_groq)
+    monkeypatch.setattr(doc_module, "get_groq_model", lambda: fake_groq)
+    monkeypatch.setattr(research_module, "get_groq_model", lambda: fake_groq)
+    monkeypatch.setattr(tool_module, "get_groq_model", lambda: fake_groq)
 
     monkeypatch.setattr(api_module, "load_manifest", lambda: [{"document_id": "doc-1"}])
     monkeypatch.setattr(doc_module, "query_document", lambda question, document_id: "Doc context")
@@ -184,5 +179,126 @@ def test_all_five_workflows_route_to_gemini_in_cloud_without_ollama(monkeypatch)
     for payload in payloads:
         resp = client.post("/chat/stream", json=payload)
         assert resp.status_code == 200
-        assert '"model": "gemini"' in resp.text
+        assert '"model": "groq"' in resp.text
         assert "event: done" in resp.text
+
+
+def test_groq_primary_success(monkeypatch):
+    monkeypatch.setenv("RENDER", "true")
+
+    class FakeGroq:
+        def invoke(self, query):
+            return SimpleNamespace(content="Groq response")
+
+        def stream(self, query):
+            yield SimpleNamespace(content="Groq ")
+            yield SimpleNamespace(content="stream")
+
+    monkeypatch.setitem(executor.MODEL_FACTORIES, "groq", lambda: FakeGroq())
+    monkeypatch.setitem(
+        executor.MODEL_FACTORIES,
+        "gemini",
+        lambda: pytest.fail("Gemini fallback should not be called when Groq succeeds"),
+    )
+
+    decision = {
+        "task": "reasoning",
+        "selected_model": "groq",
+        "allow_cloud": True,
+        "prefer_local": False,
+        "reason": "Test",
+    }
+
+    res = executor.execute_query("Hi", decision)
+    assert res["actual_model"] == "groq"
+    assert res["fallback_used"] is False
+    assert res["response"] == "Groq response"
+
+    assert list(executor.stream_query("Hi", decision)) == ["Groq ", "stream"]
+
+
+def test_groq_to_gemini_fallback(monkeypatch):
+    monkeypatch.setenv("RENDER", "true")
+
+    class FailingGroq:
+        def invoke(self, query):
+            raise ConnectionError("Groq timeout")
+
+        def stream(self, query):
+            raise ConnectionError("Groq stream timeout")
+
+    class FakeGemini:
+        def invoke(self, query):
+            return SimpleNamespace(content=[{"type": "text", "text": "Gemini fallback"}])
+
+        def stream(self, query):
+            yield SimpleNamespace(content=[{"type": "text", "text": "Gemini stream"}])
+
+    monkeypatch.setitem(executor.MODEL_FACTORIES, "groq", lambda: FailingGroq())
+    monkeypatch.setitem(executor.MODEL_FACTORIES, "gemini", lambda: FakeGemini())
+    monkeypatch.setitem(
+        executor.MODEL_FACTORIES,
+        "qwen",
+        lambda: pytest.fail("Local Ollama must not be called in cloud"),
+    )
+
+    decision = {
+        "task": "reasoning",
+        "selected_model": "groq",
+        "allow_cloud": True,
+        "prefer_local": False,
+        "reason": "Test",
+    }
+
+    res = executor.execute_query("Hi", decision)
+    assert res["actual_model"] == "gemini"
+    assert res["fallback_used"] is True
+    assert res["response"] == "Gemini fallback"
+
+    assert list(executor.stream_query("Hi", decision)) == ["Gemini stream"]
+
+
+def test_complete_provider_failure_cloud_vs_local(monkeypatch):
+    class FailingModel:
+        def invoke(self, query):
+            raise ConnectionError("Provider down")
+
+        def stream(self, query):
+            raise ConnectionError("Provider down")
+
+    monkeypatch.setitem(executor.MODEL_FACTORIES, "groq", lambda: FailingModel())
+    monkeypatch.setitem(executor.MODEL_FACTORIES, "gemini", lambda: FailingModel())
+    monkeypatch.setitem(executor.MODEL_FACTORIES, "qwen", lambda: FailingModel())
+
+    # Cloud mode: both cloud providers fail, local Ollama is not attempted
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.delenv("USE_LOCAL_OLLAMA", raising=False)
+    cloud_decision = {
+        "task": "reasoning",
+        "selected_model": "groq",
+        "allow_cloud": True,
+        "prefer_local": False,
+        "reason": "Test",
+    }
+
+    with pytest.raises(RuntimeError, match="Both models failed"):
+        executor.execute_query("Hi", cloud_decision)
+
+    with pytest.raises(RuntimeError, match="All permitted streaming providers failed"):
+        list(executor.stream_query("Hi", cloud_decision))
+
+    # Local mode: groq -> gemini -> qwen all fail
+    monkeypatch.delenv("RENDER", raising=False)
+    local_decision = {
+        "task": "reasoning",
+        "selected_model": "groq",
+        "allow_cloud": True,
+        "prefer_local": True,
+        "reason": "Test",
+    }
+
+    with pytest.raises(RuntimeError, match="Fallbacks: gemini=ConnectionError, qwen=ConnectionError"):
+        executor.execute_query("Hi", local_decision)
+
+    with pytest.raises(RuntimeError, match="groq, gemini, qwen"):
+        list(executor.stream_query("Hi", local_decision))

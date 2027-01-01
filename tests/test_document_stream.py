@@ -22,6 +22,10 @@ def test_document_agent_stream(monkeypatch):
 
 
 def test_document_agent_stream_cloud_gemini_blocks(monkeypatch):
+    class FailingGroq:
+        def stream(self, prompt):
+            raise ConnectionError("Groq unavailable")
+
     class MockGemini:
         def stream(self, prompt):
             yield SimpleNamespace(content=[{"type": "thinking", "thinking": "check"}])
@@ -30,6 +34,7 @@ def test_document_agent_stream_cloud_gemini_blocks(monkeypatch):
     monkeypatch.setenv("RENDER", "true")
     monkeypatch.delenv("USE_LOCAL_OLLAMA", raising=False)
     monkeypatch.setattr(doc_module, "query_document", lambda question, document_id: "Context")
+    monkeypatch.setattr(doc_module, "get_groq_model", lambda: FailingGroq())
     monkeypatch.setattr(doc_module, "get_gemini_model", lambda: MockGemini())
 
     answer = "".join(stream_document_agent("Summarize", "doc-1"))

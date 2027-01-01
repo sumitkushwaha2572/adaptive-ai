@@ -7,9 +7,9 @@ def test_coding_routes_to_qwen():
     assert result["selected_model"] == "qwen"
 
 
-def test_reasoning_routes_to_gemini():
+def test_reasoning_routes_to_groq():
     result = select_model("Explain transformer architecture", use_benchmark=False)
-    assert result["selected_model"] == "gemini"
+    assert result["selected_model"] == "groq"
 
 
 def test_summarization_routes_to_qwen():

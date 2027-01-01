@@ -95,6 +95,11 @@ def test_tool_agent_cloud_gemini_fenced_json(monkeypatch):
                 )
             return SimpleNamespace(content=[{"type": "text", "text": "The result is 42."}])
 
+    class FailingGroq:
+        def invoke(self, prompt):
+            raise ConnectionError("Groq unavailable")
+
+    monkeypatch.setattr(agent, "get_groq_model", lambda: FailingGroq())
     monkeypatch.setattr(agent, "get_gemini_model", lambda: MockGemini())
 
     result = agent.tool_agent("Calculate 6 * 7")

@@ -2,6 +2,7 @@
 langchain
 langgraph
 langchain-google-genai
+langchain-groq
 langchain-ollama
 langchain-community
 langchain-chroma

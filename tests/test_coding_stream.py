@@ -21,6 +21,10 @@ def test_coding_agent_stream(monkeypatch):
 
 
 def test_coding_agent_stream_cloud_gemini_blocks(monkeypatch):
+    class FailingGroq:
+        def stream(self, query):
+            raise ConnectionError("Groq unavailable")
+
     class MockGemini:
         def stream(self, query):
             yield SimpleNamespace(content=[{"type": "thinking", "thinking": "plan"}])
@@ -28,6 +32,7 @@ def test_coding_agent_stream_cloud_gemini_blocks(monkeypatch):
 
     monkeypatch.setenv("RENDER", "true")
     monkeypatch.delenv("USE_LOCAL_OLLAMA", raising=False)
+    monkeypatch.setattr(coding_module, "get_groq_model", lambda: FailingGroq())
     monkeypatch.setattr(coding_module, "get_gemini_model", lambda: MockGemini())
 
     answer = "".join(stream_coding_agent("Write Python hello"))

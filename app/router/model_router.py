@@ -4,11 +4,11 @@ from app.models.provider_factory import is_local_ollama_enabled
 from app.router.performance_router import get_performance_recommendation
 
 MODEL_PREFERENCES = {
-    "coding": ["qwen", "gemini"],
-    "summarization": ["qwen", "gemini"],
-    "reasoning": ["gemini", "qwen"],
-    "general_qa": ["qwen", "gemini"],
-    "research": ["gemini", "qwen"],
+    "coding": ["qwen", "groq", "gemini"],
+    "summarization": ["qwen", "groq", "gemini"],
+    "reasoning": ["groq", "gemini", "qwen"],
+    "general_qa": ["qwen", "groq", "gemini"],
+    "research": ["groq", "gemini", "qwen"],
 }
 
 

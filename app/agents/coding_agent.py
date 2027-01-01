@@ -3,6 +3,7 @@ import time
 from app.models.provider_factory import (
     extract_text_content,
     get_gemini_model,
+    get_groq_model,
     get_ollama_model,
     is_local_ollama_enabled,
 )
@@ -14,19 +15,27 @@ def _get_coding_providers(decision: dict | None = None):
     allow_cloud = True if decision is None else decision.get("allow_cloud", True)
     prefer_local = local_enabled if decision is None else decision.get("prefer_local", local_enabled)
 
-    providers = []
+    factories = {
+        "qwen": lambda: get_ollama_model(),
+        "groq": lambda: get_groq_model(),
+        "gemini": lambda: get_gemini_model(),
+    }
+
+    order = []
     if local_enabled and prefer_local:
-        providers.append(("qwen", lambda: get_ollama_model()))
+        order.append("qwen")
     if allow_cloud:
-        providers.append(("gemini", lambda: get_gemini_model()))
+        order.extend(["groq", "gemini"])
 
-    if decision and decision.get("selected_model") == "gemini" and len(providers) == 2:
-        providers.reverse()
+    preferred = decision.get("selected_model") if decision else None
+    if preferred in order:
+        order.remove(preferred)
+        order.insert(0, preferred)
 
-    if not providers:
+    if not order:
         raise RuntimeError("No eligible model available for coding agent.")
 
-    return providers
+    return [(name, factories[name]) for name in order]
 
 
 def coding_agent(query: str, decision: dict | None = None):
@@ -44,7 +53,7 @@ def coding_agent(query: str, decision: dict | None = None):
             response = model.invoke(query)
             inference_end = time.perf_counter()
 
-            provider = "ollama" if model_name == "qwen" else "google"
+            provider = "ollama" if model_name == "qwen" else ("groq" if model_name == "groq" else "google")
             response_text = extract_text_content(getattr(response, "content", response))
 
             print(f"[Timing] Model initialization: {model_load_time - start:.2f}s")

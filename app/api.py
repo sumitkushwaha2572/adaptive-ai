@@ -377,7 +377,7 @@ def chat_stream(request: ChatRequest):
     if request.document_mode:
         task = "document"
         agent_name = "document_agent"
-        selected_model = "qwen" if local_enabled else "gemini"
+        selected_model = "qwen" if local_enabled else "groq"
         decision = {
             "task": task,
             "selected_model": selected_model,
@@ -395,7 +395,7 @@ def chat_stream(request: ChatRequest):
 
         elif task == "tool":
             agent_name = "tool_agent"
-            selected_model = "qwen" if local_enabled else "gemini"
+            selected_model = "qwen" if local_enabled else "groq"
 
         else:
             decision = select_model(request.query)
