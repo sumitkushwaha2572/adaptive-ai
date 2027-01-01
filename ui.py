@@ -4,7 +4,15 @@ import json
 import requests
 import streamlit as st
 
-API_URL = os.getenv("ADAPTIVE_AI_API_URL", "http://127.0.0.1:8001").rstrip("/")
+API_URL = os.getenv("ADAPTIVE_AI_API_URL", "").strip()
+
+if not API_URL:
+    try:
+        API_URL = st.secrets["ADAPTIVE_AI_API_URL"]
+    except (KeyError, FileNotFoundError):
+        API_URL = "http://127.0.0.1:8001"
+
+API_URL = API_URL.rstrip("/")
 
 st.set_page_config(page_title="Adaptive AI", page_icon="🤖", layout="wide")
 
