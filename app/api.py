@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import logging
 import time
@@ -52,6 +53,23 @@ DOCUMENT_DIR = Path("data/documents")
 MANIFEST_PATH = DOCUMENT_DIR / "manifest.json"
 
 
+def get_document_dir() -> Path:
+    """Resolve the document storage directory from environment or default."""
+    explicit = os.getenv("DOCUMENT_DIR")
+    if explicit:
+        return Path(explicit)
+
+    data_dir = os.getenv("DATA_DIR")
+    if data_dir:
+        return Path(data_dir) / "documents"
+
+    return DOCUMENT_DIR
+
+
+def get_manifest_path() -> Path:
+    return get_document_dir() / "manifest.json"
+
+
 # ---------------- REQUEST MODEL ----------------
 
 
@@ -78,14 +96,19 @@ def check_input(query: str):
 
 
 def load_manifest():
-    DOCUMENT_DIR.mkdir(parents=True, exist_ok=True)
+    doc_dir = get_document_dir()
+    manifest_path = get_manifest_path()
+    doc_dir.mkdir(parents=True, exist_ok=True)
 
-    if not MANIFEST_PATH.exists():
+    if not manifest_path.exists():
         return []
 
     try:
-        with open(MANIFEST_PATH, "r", encoding="utf-8") as file:
-            return json.load(file)
+        raw = manifest_path.read_text(encoding="utf-8").strip()
+        if not raw:
+            return []
+        data = json.loads(raw)
+        return data if isinstance(data, list) else []
 
     except (json.JSONDecodeError, OSError):
         raise HTTPException(
@@ -95,10 +118,14 @@ def load_manifest():
 
 
 def save_manifest(documents):
-    DOCUMENT_DIR.mkdir(parents=True, exist_ok=True)
+    doc_dir = get_document_dir()
+    manifest_path = get_manifest_path()
+    doc_dir.mkdir(parents=True, exist_ok=True)
 
-    with open(MANIFEST_PATH, "w", encoding="utf-8") as file:
+    temp_path = manifest_path.with_suffix(".tmp")
+    with open(temp_path, "w", encoding="utf-8") as file:
         json.dump(documents, file, indent=4)
+    os.replace(temp_path, manifest_path)
 
 
 def validate_document(request: ChatRequest):
@@ -202,8 +229,9 @@ async def upload_pdf(file: UploadFile = File(...)):
         Path(file.filename).name,
     )
 
-    file_path = DOCUMENT_DIR / f"{uuid4()}_{safe_name}"
-    DOCUMENT_DIR.mkdir(parents=True, exist_ok=True)
+    doc_dir = get_document_dir()
+    file_path = doc_dir / f"{uuid4()}_{safe_name}"
+    doc_dir.mkdir(parents=True, exist_ok=True)
     file_path.write_bytes(content)
 
     try:
