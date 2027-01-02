@@ -88,6 +88,76 @@ def ask_question(query, document_id=None, document_mode=False):
 # ---------------- STREAMING FUNCTION ----------------
 
 
+def normalize_research_sources(sources) -> list[dict]:
+    """Normalize source entries into non-empty {title, url, body} dicts."""
+    if not isinstance(sources, list):
+        return []
+
+    normalized = []
+    seen_urls = set()
+
+    for item in sources:
+        if isinstance(item, str):
+            raw_url = item.strip()
+            raw_title = ""
+            raw_body = ""
+        elif isinstance(item, dict):
+            raw_url = str(
+                item.get("url") or item.get("href") or item.get("link") or ""
+            ).strip()
+            raw_title = str(item.get("title") or item.get("name") or "").strip()
+            raw_body = str(
+                item.get("body") or item.get("snippet") or item.get("summary") or ""
+            ).strip()
+        else:
+            continue
+
+        title = " ".join(raw_title.split())
+        body = " ".join(raw_body.split())
+        url = raw_url if raw_url.startswith(("http://", "https://")) else ""
+
+        if not title and not url and not body:
+            continue
+
+        if url:
+            if url in seen_urls:
+                continue
+            seen_urls.add(url)
+
+        if not title:
+            title = url or "Untitled source"
+
+        normalized.append({"title": title, "url": url, "body": body})
+
+    return normalized
+
+
+def format_source_markdown(index: int, item: dict) -> str:
+    """Format a normalized source item as a safe Markdown list entry."""
+    title = str(item.get("title") or "").strip() or "Untitled source"
+    url = str(item.get("url") or "").strip()
+
+    safe_title = title.replace("[", "\\[").replace("]", "\\]")
+    if url:
+        safe_url = url.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+        return f"{index}. [{safe_title}]({safe_url})"
+
+    return f"{index}. {safe_title}"
+
+
+def render_research_sources(sources):
+    """Render the Research Sources expander with clickable links."""
+    cleaned = normalize_research_sources(sources)
+    if not cleaned:
+        return
+
+    with st.expander("🌐 Research Sources"):
+        for index, item in enumerate(cleaned, start=1):
+            st.markdown(format_source_markdown(index, item))
+            if item.get("body"):
+                st.caption(item["body"])
+
+
 def stream_question(
     query,
     response_placeholder,
@@ -138,7 +208,7 @@ def stream_question(
                     metadata = data
 
                 elif event_name == "sources":
-                    sources = data.get("sources", [])
+                    sources = normalize_research_sources(data.get("sources", []))
 
                 elif event_name == "tool_result":
                     tool_details = data
@@ -299,19 +369,7 @@ for message in st.session_state.messages:
                 )
 
         if message.get("sources"):
-            with st.expander("🌐 Research Sources"):
-                for index, item in enumerate(message["sources"], start=1):
-                    title = item.get("title", "Untitled source")
-                    url = item.get("url", "")
-                    body = item.get("body", "")
-
-                    if url:
-                        st.markdown(f"{index}. [{title}]({url})")
-                    else:
-                        st.markdown(f"{index}. {title}")
-
-                    if body:
-                        st.caption(body)
+            render_research_sources(message["sources"])
 
 
 # ---------------- CHAT INPUT ----------------
@@ -365,19 +423,7 @@ if query:
                         )
 
                 if sources:
-                    with st.expander("🌐 Research Sources"):
-                        for index, item in enumerate(sources, start=1):
-                            title = item.get("title", "Untitled source")
-                            url = item.get("url", "")
-                            body = item.get("body", "")
-
-                            if url:
-                                st.markdown(f"{index}. [{title}]({url})")
-                            else:
-                                st.markdown(f"{index}. {title}")
-
-                            if body:
-                                st.caption(body)
+                    render_research_sources(sources)
 
                 st.session_state.messages.append(
                     {
